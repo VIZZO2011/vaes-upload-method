@@ -7,7 +7,7 @@ set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if not exist "%OUT%" mkdir "%OUT%"
 echo Building your app...
-"%CSC%" /nologo /target:winexe /out:"%OUT%\TikTokOptimizer.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "%~f0"
+"%CSC%" /nologo /langversion:5 /target:winexe /out:"%OUT%\TikTokOptimizer.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "%~f0"
 if errorlevel 1 (echo Build failed, copy the text above. & pause & exit /b 1)
 where ffmpeg >nul 2>&1 || (echo Installing FFmpeg, which the app needs... & winget install -e --id Gyan.FFmpeg)
 powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Vaes Upload Method.lnk');$s.TargetPath=$env:LOCALAPPDATA+'\VaesUploadMethod\TikTokOptimizer.exe';$s.Save()"
@@ -187,36 +187,55 @@ class App : Form {
         string ext = Path.GetExtension(src).ToLower();
         string acodec = ext == ".mp4" || ext == ".mov" ? "copy" : "aac -b:a 192k";
         string vf = "-vf \"hqdn3d=1.5:1.5:3:3,unsharp=5:5:0.7:5:5:0" + (hi ? ",minterpolate=fps=120:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:search_param=16:vsbmc=0" : "") + "\" ";
+        string temp = Path.Combine(Path.GetDirectoryName(src), Guid.NewGuid().ToString("N") + ".vaes-temp.mp4");
+        try {
         for (int attempt = 0; attempt < (hi ? 3 : 2) && !cancelled; attempt++, cap *= 0.8) {
             int kb = (int)Math.Max(cap, 100);
             clock = Stopwatch.StartNew();
             int code = Run("-hide_banner -n -i \"" + src + "\" -map 0:v:0 -map 0:a? -map_metadata 0 " + vf +
                 "-c:v libx265 -preset medium -crf 18 -maxrate " + kb + "k -bufsize " + kb + "k -pix_fmt yuv420p -tag:v hvc1 -c:a " +
-                acodec + " -movflags +faststart \"" + dst + "\"", s => {
+                acodec + " -movflags +faststart \"" + temp + "\"", s => {
                     var m = Regex.Match(s, @"time=(\d+:\d+:\d+\.\d+)"); if (!m.Success) return;
                     progress = Math.Min(1, Secs(m) / dur); Say("growing... " + (int)(progress * 100) + "%" + (progress > 0.01 ? " - about " + Math.Ceiling(clock.Elapsed.TotalMinutes * (1 - progress) / progress) + " min left" : ""));
                 });
-            if (cancelled || code != 0) { File.Delete(dst); if (cancelled) Say("cancelled"); else Fail("FFmpeg failed (code " + code + ")\n\n" + tail); return; }
-            long now = new FileInfo(dst).Length;
-            if (now < size) { progress = 1; Say(string.Format("done! {0:0.0} MB -> {1:0.0} MB", size / 1048576.0, now / 1048576.0)); return; }
-            File.Delete(dst);
+            if (cancelled || code != 0) { if (cancelled) Say("cancelled"); else Fail("FFmpeg failed (code " + code + ")\n\n" + tail); return; }
+            long now = new FileInfo(temp).Length;
+            long currentSize = new FileInfo(src).Length;
+            if (now > 0 && now < size && now < currentSize) {
+                File.Move(temp, dst);
+                progress = 1;
+                Say(string.Format("done! {0:0.0} MB -> {1:0.0} MB", currentSize / 1048576.0, now / 1048576.0));
+                return;
+            }
+            File.Delete(temp);
         }
         if (cancelled) return;
         if (hi) { Say("can't fit 120 fps into that size"); return; }
         progress = 0; Say("can't get it any smaller - left it alone");
+        } finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
     void Update_() {
-        string me = Application.ExecutablePath, fresh = me + ".new", old = me + ".old";
+        string me = Application.ExecutablePath, fresh = me + "." + Guid.NewGuid().ToString("N") + ".new", old = me + ".old";
         try {
-            File.Delete(old); Say("checking for updates...");
+            Say("checking for updates...");
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            using (var w = new WebClient()) w.DownloadFile(Url, fresh);
-            if (AssemblyName.GetAssemblyName(fresh).Version <= Assembly.GetExecutingAssembly().GetName().Version || busy || file != null) { File.Delete(fresh); if (!busy && file == null) Say("drop a video in"); return; }
-            File.Move(me, old);
-            try { File.Move(fresh, me); } catch { File.Move(old, me); throw; }
-            BeginInvoke((Action)(() => { Process.Start(me); Close(); }));
+            using (var w = new WebClient()) { w.Proxy = WebRequest.DefaultWebProxy; w.DownloadFile(Url, fresh); }
+            if (AssemblyName.GetAssemblyName(fresh).Version <= Assembly.GetExecutingAssembly().GetName().Version) {
+                File.Delete(fresh); Say("drop a video in"); return;
+            }
+            BeginInvoke((Action)(() => {
+                try {
+                    if (busy || file != null) { File.Delete(fresh); return; }
+                    File.Delete(old);
+                    File.Move(me, old);
+                    try { File.Move(fresh, me); } catch { File.Move(old, me); throw; }
+                    try { Process.Start(me); } catch { File.Delete(me); File.Move(old, me); throw; }
+                    Close();
+                } catch { try { File.Delete(fresh); } catch {} if (!busy && file == null) status = "update failed - will retry next launch"; }
+            }));
         } catch { try { File.Delete(fresh); } catch {} if (!busy && file == null) Say("drop a video in"); }
     }
     [STAThread] static void Main() { Application.EnableVisualStyles(); Application.Run(new App()); }
 }
+
