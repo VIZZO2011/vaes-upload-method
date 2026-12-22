@@ -20,7 +20,7 @@ jobs:
           $major = [long][math]::Floor($n / 65535)
           $minor = $n % 65535
           if ($major -gt 65534) { throw 'Version number exhausted' }
-          $version = "1.6.$major.$minor"
+          $version = "1.7.$major.$minor"
           $source = Get-Content App.cs -Raw
           $pattern = 'AssemblyVersion\("[^"]+"\)'
           if ([regex]::Matches($source, $pattern).Count -ne 1) { throw 'Expected one assembly version' }
