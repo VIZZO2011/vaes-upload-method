@@ -1,16 +1,44 @@
-name: release
-on: { push: { tags: ['v*'] } }
-permissions: { contents: write }
+name: Build and release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: vaes-release-main
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - shell: pwsh
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - name: Set version and compile with .NET Framework
+        shell: pwsh
         run: |
-          $v = "$env:GITHUB_REF_NAME".TrimStart('v')
-          (Get-Content App.cs) -replace 'AssemblyVersion\(".*?"\)', "AssemblyVersion(`"$v`")" | Set-Content App.cs
+          $ErrorActionPreference = 'Stop'
+          $n = [long]$env:GITHUB_RUN_NUMBER
+          $major = [long][math]::Floor($n / 65535)
+          $minor = $n % 65535
+          if ($major -gt 65534) { throw 'Version number exhausted' }
+          $version = "1.6.$major.$minor"
+          $source = Get-Content App.cs -Raw
+          $pattern = 'AssemblyVersion\("[^"]+"\)'
+          if ([regex]::Matches($source, $pattern).Count -ne 1) { throw 'Expected one assembly version' }
+          $source = $source -replace $pattern, ('AssemblyVersion("{0}")' -f $version)
+          [IO.File]::WriteAllText((Join-Path $PWD 'App.cs'), $source)
           cmd /c build.bat
-          if (!(Test-Path TikTokOptimizer.exe)) { exit 1 }
-          gh release create $env:GITHUB_REF_NAME TikTokOptimizer.exe --generate-notes
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path TikTokOptimizer.exe)) { throw 'Build failed' }
+          "RELEASE_TAG=v$version" >> $env:GITHUB_ENV
+      - name: Publish latest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git ls-remote origin refs/heads/main) -split '\s+' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check main' }
+          if ($head -ne $env:GITHUB_SHA) { Write-Host 'A newer push is waiting'; exit 0 }
+          gh release view $env:RELEASE_TAG *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host 'Release already exists for this run'; exit 0 }
+          gh release create $env:RELEASE_TAG TikTokOptimizer.exe --target $env:GITHUB_SHA --title "Vaes Upload Method $env:RELEASE_TAG" --generate-notes --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release failed' }
