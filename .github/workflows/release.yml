@@ -1,0 +1,16 @@
+name: release
+on: { push: { tags: ['v*'] } }
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          $v = "$env:GITHUB_REF_NAME".TrimStart('v')
+          (Get-Content App.cs) -replace 'AssemblyVersion\(".*?"\)', "AssemblyVersion(`"$v`")" | Set-Content App.cs
+          cmd /c build.bat
+          if (!(Test-Path TikTokOptimizer.exe)) { exit 1 }
+          gh release create $env:GITHUB_REF_NAME TikTokOptimizer.exe --generate-notes
