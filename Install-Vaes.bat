@@ -15,6 +15,7 @@ explorer "%OUT%\TikTokOptimizer.exe"
 exit /b
 */
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -25,7 +26,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
 
 class App : Form {
     const string Url = "https://github.com/VIZZO2011/vaes-upload-method/releases/latest/download/TikTokOptimizer.exe";
@@ -34,29 +35,38 @@ class App : Form {
     double progress; Process proc; volatile bool busy, cancelled;
     float tick; bool over; Point mouse, grab; Random rng = new Random(); PointF[] stars = new PointF[24];
     float[] glow = new float[3];
+    int page, sharpSel = 1, shrinkSel = 0; float navY = 110, burst; Image thumb; string result;
+    List<string> history = new List<string>();
+    static string Log { get { return Path.Combine(Application.StartupPath, "history.txt"); } }
     Rectangle[] btn = { new Rectangle(40,372,215,58), new Rectangle(265,372,215,58), new Rectangle(160,440,200,46) };
     Rectangle min = new Rectangle(436,8,34,28), shut = new Rectangle(476,8,34,28), drop = new Rectangle(40,108,440,200);
 
     App() {
-        Text = "Vaes Upload Method"; ClientSize = new Size(520,500); FormBorderStyle = FormBorderStyle.None;
+        Text = "Vaes Upload Method"; ClientSize = new Size(680,500); FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true; AllowDrop = true; Opacity = 0;
-        for (int i = 0; i < stars.Length; i++) stars[i] = new PointF(rng.Next(520), rng.Next(500));
+        for (int i = 0; i < stars.Length; i++) stars[i] = new PointF(rng.Next(680), rng.Next(500));
+        try { if (File.Exists(Log)) history.AddRange(File.ReadAllLines(Log)); } catch {}
         DragEnter += (s,e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effect = DragDropEffects.Copy; over = true; } };
         DragLeave += (s,e) => over = false;
         DragDrop += (s,e) => { over = false; Pick(((string[])e.Data.GetData(DataFormats.FileDrop))[0]); };
         MouseDown += (s,e) => grab = e.Y < 90 ? e.Location : Point.Empty;
         MouseUp += (s,e) => grab = Point.Empty;
         MouseMove += (s,e) => {
-            mouse = e.Location;
+            mouse = new Point(e.X - 160, e.Y);
             if (e.Button == MouseButtons.Left && grab != Point.Empty) Location = new Point(Left + e.X - grab.X, Top + e.Y - grab.Y);
         };
         MouseClick += (s,e) => {
-            if (shut.Contains(e.Location)) Close();
-            else if (min.Contains(e.Location)) WindowState = FormWindowState.Minimized;
-            else if (busy) { if (btn[2].Contains(e.Location)) Kill(); }
-            else if (btn[0].Contains(e.Location)) Start(false);
-            else if (btn[1].Contains(e.Location)) Start(true);
-            else if (drop.Contains(e.Location)) {
+            var m = new Point(e.X - 160, e.Y);
+            if (m.X < 0) { for (int i = 0; i < 3; i++) if (e.Y >= 110 + i * 56 && e.Y < 154 + i * 56) page = i; return; }
+            if (shut.Contains(m)) Close();
+            else if (min.Contains(m)) WindowState = FormWindowState.Minimized;
+            else if (page == 1 && !busy) { for (int i = 0; i < 3; i++) { if (Chip(i,150).Contains(m)) sharpSel = i; if (Chip(i,270).Contains(m)) shrinkSel = i; } }
+            else if (page != 0) return;
+            else if (btn[2].Contains(m)) { if (busy) Kill(); else if (result != null) Process.Start("explorer.exe", "/select,\"" + result + "\""); }
+            else if (busy) return;
+            else if (btn[0].Contains(m)) Start(false);
+            else if (btn[1].Contains(m)) Start(true);
+            else if (drop.Contains(m)) {
                 var d = new OpenFileDialog { Filter = "Video|*.mp4;*.mov;*.mkv;*.avi;*.webm" };
                 if (d.ShowDialog() == DialogResult.OK) Pick(d.FileName);
             }
@@ -66,13 +76,51 @@ class App : Form {
             tick += 0.04f; if (Opacity < 1) Opacity += 0.06;
             for (int i = 0; i < 3; i++) glow[i] += ((btn[i].Contains(mouse) ? 1 : 0) - glow[i]) * .2f;
             for (int i = 0; i < stars.Length; i++) stars[i] = new PointF(stars[i].X, (stars[i].Y + 500 - .3f - i % 3 * .25f) % 500);
+            navY += (110 + page * 56 - navY) * .25f; burst = Math.Max(0, burst - .012f);
             Invalidate();
         };
         t.Start();
         FormClosing += delegate { Kill(); };
         Shown += delegate { new Thread(Update_) { IsBackground = true }.Start(); };
     }
-    void Pick(string f) { if (busy) return; file = f; progress = 0; status = "ready when you are"; }
+    void Pick(string f) {
+        if (busy) return;
+        file = f; progress = 0; page = 0; result = null; thumb = null; status = "ready when you are";
+        new Thread(() => {
+            try {
+                string png = Path.Combine(Path.GetTempPath(), "vaes_" + Guid.NewGuid().ToString("N") + ".png");
+                using (var q = Process.Start(new ProcessStartInfo(Ffmpeg(), "-ss 0.5 -i \"" + f + "\" -frames:v 1 -vf scale=440:-2 \"" + png + "\"") { UseShellExecute = false, CreateNoWindow = true })) q.WaitForExit();
+                Image img; using (var m = new MemoryStream(File.ReadAllBytes(png))) img = new Bitmap(Image.FromStream(m));
+                File.Delete(png);
+                BeginInvoke((Action)(() => { if (file == f) thumb = img; }));
+            } catch {}
+        }) { IsBackground = true }.Start();
+    }
+    static Rectangle Chip(int i, int y) { return new Rectangle(40 + i * 150, y, 140, 46); }
+    void Pill(Graphics g, RectangleF r, string text, bool on) {
+        using (var path = Round(r, 22))
+        using (Brush b = on ? (Brush)Chrome(r) : new SolidBrush(Ink)) g.FillPath(b, path);
+        Words(g, text, 11, on ? Brushes.Black : Brushes.Gainsboro, r);
+    }
+    void Pages(Graphics g) {
+        if (page == 1) {
+            Words(g, "how sharp?", 13, Brushes.Silver, new RectangleF(0,108,520,34));
+            Words(g, "how much smaller? (at least)", 13, Brushes.Silver, new RectangleF(0,228,520,34));
+            string[] a = { "light", "medium", "strong" }, b = { "15%", "30%", "50%" };
+            for (int i = 0; i < 3; i++) { Pill(g, Chip(i,150), a[i], i == sharpSel); Pill(g, Chip(i,270), b[i], i == shrinkSel); }
+            Words(g, "smaller files lose more detail", 10, Brushes.Gray, new RectangleF(0,330,520,30));
+        } else {
+            if (history.Count == 0) Words(g, "finished videos show up here", 12, Brushes.Gray, new RectangleF(0,200,520,40));
+            for (int i = 0; i < Math.Min(7, history.Count); i++) Pill(g, new RectangleF(30,108 + i * 52,460,42), history[history.Count - 1 - i], false);
+        }
+    }
+    void Done(string dst, long before, long after) {
+        BeginInvoke((Action)(() => {
+            result = dst; burst = 1;
+            history.Add(string.Format("{0}   {1:0.0} > {2:0.0} MB", Path.GetFileName(dst), before / 1048576.0, after / 1048576.0));
+            try { File.WriteAllLines(Log, history.ToArray()); } catch {}
+        }));
+    }
     void Kill() { cancelled = true; try { if (proc != null) proc.Kill(); } catch {} }
     void Say(string s) { try { BeginInvoke((Action)(() => status = s)); } catch {} }
 
@@ -97,13 +145,27 @@ class App : Form {
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Night);
+        for (int w = 0; w < 3; w++) {
+            var pts = new List<PointF> { new PointF(0,500) };
+            for (int x = 0; x <= 700; x += 20) pts.Add(new PointF(x, 430 + w * 22 + (float)Math.Sin(x * .012 + tick * (1 + w * .4) + w * 2) * 18));
+            pts.Add(new PointF(700,500));
+            using (var b = new SolidBrush(Color.FromArgb(28 + w * 8, 180,195,230))) g.FillPolygon(b, pts.ToArray());
+        }
         for (int i = 0; i < stars.Length; i++) {
             float x = stars[i].X, y = stars[i].Y, z = 2 + 3 * (float)Math.Abs(Math.Sin(tick + i));
             using (var p = new Pen(Color.FromArgb(120,200,215,255))) { g.DrawLine(p, x - z, y, x + z, y); g.DrawLine(p, x, y - z, x, y + z); }
         }
+        using (var b = new SolidBrush(Color.FromArgb(200,26,29,39))) g.FillRectangle(b, 0, 0, 160, 500);
+        using (var path = Round(new RectangleF(12,navY,136,44), 20))
+        using (var c = Chrome(new RectangleF(12,navY,136,44))) g.FillPath(c, path);
+        string[] tabs = { "home", "settings", "history" };
+        for (int i = 0; i < 3; i++) Words(g, tabs[i], 12, i == page ? Brushes.Black : Brushes.Silver, new RectangleF(12,110 + i * 56,136,44));
+        using (var c = Chrome(new RectangleF(0,28,160,60))) Words(g, "VAES", 22, c, new RectangleF(0,28,160,60));
+        g.TranslateTransform(160, 0);
         var title = new RectangleF(0,36,520,56);
-        using (var c = Chrome(title)) Words(g, "VAES UPLOAD METHOD", 23, c, title);
+        using (var c = Chrome(title)) Words(g, page == 0 ? "UPLOAD METHOD" : page == 1 ? "SETTINGS" : "HISTORY", 23, c, title);
         Words(g, "\u2013", 12, Brushes.Silver, min); Words(g, "\u2715", 11, Brushes.Silver, shut);
+        if (page != 0) { Pages(g); return; }
         using (var path = Round(drop, 28))
         using (var fill = new SolidBrush(over ? Color.FromArgb(52,62,90) : Color.FromArgb(28,32,42)))
         using (var rim = Chrome(drop))
@@ -117,6 +179,13 @@ class App : Form {
                 g.DrawArc(p, 180, 120, 160, 160, tick * 130 % 360, 40);
             }
             Words(g, (int)(progress * 100) + "%", 24, Brushes.White, new RectangleF(195,135,130,130));
+        } else if (thumb != null) {
+            using (var clip = Round(drop, 28)) g.SetClip(clip);
+            float k = Math.Max(440f / thumb.Width, 200f / thumb.Height);
+            g.DrawImage(thumb, 260 - thumb.Width * k / 2, 208 - thumb.Height * k / 2, thumb.Width * k, thumb.Height * k);
+            using (var b = new SolidBrush(Color.FromArgb(190,16,18,24))) g.FillRectangle(b, 40, 268, 440, 40);
+            Words(g, Path.GetFileName(file), 11, Brushes.White, new RectangleF(50,272,420,30));
+            g.ResetClip();
         } else
             Words(g, file == null ? "drop a video here\nor click to browse" : Path.GetFileName(file), 13, Brushes.Gainsboro, new RectangleF(55,120,410,175));
         Words(g, status, 11, Brushes.Silver, new RectangleF(20,314,480,30));
@@ -131,7 +200,8 @@ class App : Form {
         }
         string[] names = { "make it sharp", "sharp + 120 fps", "cancel" };
         for (int i = 0; i < 3; i++) {
-            if ((i == 2) != busy) continue;
+            if (i == 2 ? !busy && result == null : busy) continue;
+            names[2] = busy ? "cancel" : "show in folder";
             var r = (RectangleF)btn[i]; r.Inflate(glow[i] * 4, glow[i] * 2);
             using (var path = Round(r, 26))
             using (var c = Chrome(r)) {
@@ -144,6 +214,11 @@ class App : Form {
                 g.ResetClip();
             }
             using (var ink = new SolidBrush(Night)) Words(g, names[i], 13, ink, r);
+        }
+        if (burst > 0) for (int i = 0; i < 70; i++) {
+            float age = 1 - burst, v = 120 + i * 37 % 230;
+            float x = 260 + (float)Math.Cos(i * 2.4) * v * age * 1.5f, y = 220 + (float)Math.Sin(i * 2.4) * v * age + 260 * age * age;
+            using (var b = new SolidBrush(Color.FromArgb((int)(255 * burst), i % 3 == 0 ? Color.White : i % 3 == 1 ? Color.Silver : Color.LightSteelBlue))) g.FillRectangle(b, x, y, 7, 7);
         }
     }
 
@@ -183,35 +258,34 @@ class App : Form {
         });
         if (dur <= 0) { Fail("Couldn't read that video.\n\n" + tail); return; }
         long size = new FileInfo(src).Length;
-        double cap = size * 8 / dur / 1000 * 0.85 - (audio > 0 ? audio : 192);   // video kb/s that fits the original size
+        double cap = size * 8 / dur / 1000 * new[] { 0.82, 0.67, 0.47 }[shrinkSel] - (audio > 0 ? audio : 192);   // video kb/s that fits the original size
         string ext = Path.GetExtension(src).ToLower();
         string acodec = ext == ".mp4" || ext == ".mov" ? "copy" : "aac -b:a 192k";
-        string vf = "-vf \"hqdn3d=1.5:1.5:3:3,unsharp=5:5:0.7:5:5:0" + (hi ? ",minterpolate=fps=120:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:search_param=16:vsbmc=0" : "") + "\" ";
+        string vf = "-vf \"hqdn3d=1.5:1.5:3:3,unsharp=5:5:" + new[] { "0.4", "0.7", "1.2" }[sharpSel] + ":5:5:0" + (hi ? ",minterpolate=fps=120:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:search_param=16:vsbmc=0" : "") + "\" ";
         string temp = Path.Combine(Path.GetDirectoryName(src), Guid.NewGuid().ToString("N") + ".vaes-temp.mp4");
         try {
-        for (int attempt = 0; attempt < (hi ? 3 : 2) && !cancelled; attempt++, cap *= 0.8) {
-            int kb = (int)Math.Max(cap, 100);
-            clock = Stopwatch.StartNew();
-            int code = Run("-hide_banner -n -i \"" + src + "\" -map 0:v:0 -map 0:a? -map_metadata 0 " + vf +
-                "-c:v libx265 -preset medium -crf 18 -maxrate " + kb + "k -bufsize " + kb + "k -pix_fmt yuv420p -tag:v hvc1 -c:a " +
-                acodec + " -movflags +faststart \"" + temp + "\"", s => {
-                    var m = Regex.Match(s, @"time=(\d+:\d+:\d+\.\d+)"); if (!m.Success) return;
-                    progress = Math.Min(1, Secs(m) / dur); Say("growing... " + (int)(progress * 100) + "%" + (progress > 0.01 ? " - about " + Math.Ceiling(clock.Elapsed.TotalMinutes * (1 - progress) / progress) + " min left" : ""));
-                });
-            if (cancelled || code != 0) { if (cancelled) Say("cancelled"); else Fail("FFmpeg failed (code " + code + ")\n\n" + tail); return; }
-            long now = new FileInfo(temp).Length;
-            long currentSize = new FileInfo(src).Length;
-            if (now > 0 && now < size && now < currentSize) {
-                File.Move(temp, dst);
-                progress = 1;
-                Say(string.Format("done! {0:0.0} MB -> {1:0.0} MB", currentSize / 1048576.0, now / 1048576.0));
-                return;
+            for (int attempt = 0; attempt < (hi ? 3 : 2) && !cancelled; attempt++, cap *= 0.8) {
+                int kb = (int)Math.Max(cap, 100);
+                clock = Stopwatch.StartNew();
+                int code = Run("-hide_banner -n -i \"" + src + "\" -map 0:v:0 -map 0:a? -map_metadata 0 " + vf +
+                    "-c:v libx265 -preset medium -crf 18 -maxrate " + kb + "k -bufsize " + kb + "k -pix_fmt yuv420p -tag:v hvc1 -c:a " +
+                    acodec + " -movflags +faststart \"" + temp + "\"", s => {
+                        var m = Regex.Match(s, @"time=(\d+:\d+:\d+\.\d+)"); if (!m.Success) return;
+                        progress = Math.Min(1, Secs(m) / dur); Say("growing... " + (int)(progress * 100) + "%" + (progress > 0.01 ? " - about " + Math.Ceiling(clock.Elapsed.TotalMinutes * (1 - progress) / progress) + " min left" : ""));
+                    });
+                if (cancelled || code != 0) { if (cancelled) Say("cancelled"); else Fail("FFmpeg failed (code " + code + ")\n\n" + tail); return; }
+                long now = new FileInfo(temp).Length;
+                long currentSize = new FileInfo(src).Length;
+                if (now > 0 && now < size && now < currentSize && now <= Math.Min(size, currentSize) * new[] { 0.85, 0.70, 0.50 }[shrinkSel]) {
+                    File.Move(temp, dst);
+                    progress = 1; Done(dst, currentSize, now);
+                    Say(string.Format("done! {0:0.0} MB -> {1:0.0} MB", currentSize / 1048576.0, now / 1048576.0)); return;
+                }
+                File.Delete(temp);
             }
-            File.Delete(temp);
-        }
-        if (cancelled) return;
-        if (hi) { Say("can't fit 120 fps into that size"); return; }
-        progress = 0; Say("can't get it any smaller - left it alone");
+            if (cancelled) return;
+            if (hi) { Say("can't fit 120 fps into that size"); return; }
+            progress = 0; Say("can't get it any smaller - left it alone");
         } finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
@@ -238,4 +312,3 @@ class App : Form {
     }
     [STAThread] static void Main() { Application.EnableVisualStyles(); Application.Run(new App()); }
 }
-
